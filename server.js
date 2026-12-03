@@ -50,7 +50,7 @@ const TEAM_COLORS = [
 const port = Number(process.env.PORT) || 3000;
 const STORY_ROUNDS = 10;
 const DOUBLE_POINTS_START = STORY_ROUNDS / 2;
-const MIN_PLAYERS = 4;
+const MIN_PLAYERS = 3;
 const MIN_STORIES = 3;
 const MAX_STORIES = 5;
 const CUSTOM_STORY_RANGES = [[3, 5], [4, 6], [5, 7], [6, 8]];
@@ -861,7 +861,7 @@ io.on('connection', socket => {
 
     if (!validCount || room.players.some(p => !p.socket)) {
       fail(room.rules.mode === 'standard'
-        ? 'Need 4–8 connected players.'
+        ? 'Need 3–8 connected players.'
         : `Need exactly ${expectedCount} connected ${room.rules.couples ? 'teams' : 'players'}.`);
     }
 

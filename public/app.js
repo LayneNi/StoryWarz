@@ -157,17 +157,60 @@ function configData() {
   };
 }
 
+const IDENTIFYING_RELATIONSHIP_WORDS =
+  /\b(?:brothers?|sisters?|siblings?|girlfriends?|boyfriends?|moms?|momm(?:y|ies)|mothers?|dads?|dadd(?:y|ies)|fathers?|aunts?|uncles?|cousins?|grandmas?|grandmothers?|grandpas?|grandfathers?|grandkids?|grandchild(?:ren)?|child(?:ren)?|nieces?|nephews?|sons?|daughters?|husbands?|(?:wife|wives)|spouses?|fianc(?:é|e)(?:e)?s?|step[\s-]?(?:moms?|mothers?|dads?|fathers?|brothers?|sisters?|siblings?)|half[\s-]?(?:brothers?|sisters?|siblings?)|(?:mothers?|fathers?|brothers?|sisters?|sons?|daughters?)[\s-]in-law|best friends?)(?:['’]s)?(?![a-z])/i;
+
 function updateStoryPrivacyWarning() {
-  const warning = $('story-privacy-warning');
+  document.querySelectorAll('[data-story-input]').forEach(input => {
+    const warning = input.nextElementSibling;
 
-  if (!warning) return;
+    if (!warning?.matches('[data-story-privacy-warning]')) return;
 
-  const identifyingWords =
-    /\b(?:brothers?|sisters?|girlfriends?|boyfriends?|moms?|mothers?|dads?|fathers?)(?:['’]s)?\b/i;
-  const hasIdentifyingWord = [...document.querySelectorAll('[data-story-input]')]
-    .some(input => identifyingWords.test(input.value));
+    warning.hidden = !IDENTIFYING_RELATIONSHIP_WORDS.test(input.value);
+  });
+}
 
-  warning.hidden = !hasIdentifyingWord;
+function wireSwipeSlider(slider, onLock) {
+  let startX = 0;
+  let startY = 0;
+  let progress = 0;
+
+  const isEnabled = () => slider.getAttribute('aria-disabled') === 'false';
+  const resetSlider = () => {
+    progress = 0;
+    slider.style.setProperty('--swipe-progress', '0%');
+    slider.style.setProperty('--swipe-x', '0px');
+    slider.setAttribute('aria-valuenow', '0');
+  };
+
+  slider.onpointerdown = event => {
+    if (!isEnabled() || !event.target.closest('.vote-slider-thumb')) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    slider.setPointerCapture(event.pointerId);
+  };
+  slider.onpointermove = event => {
+    if (!slider.hasPointerCapture(event.pointerId)) return;
+    const travel = Math.max(1, slider.clientWidth - 54);
+    progress = Math.max(0, Math.min(1, (event.clientX - startX) / travel));
+    slider.style.setProperty('--swipe-progress', `${progress * 100}%`);
+    slider.style.setProperty('--swipe-x', `${progress * travel}px`);
+    slider.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
+  };
+  slider.onpointerup = event => {
+    if (!slider.hasPointerCapture(event.pointerId)) return;
+    slider.releasePointerCapture(event.pointerId);
+    const completed = progress >= .88 && Math.abs(event.clientY - startY) < 70;
+    resetSlider();
+    if (completed && isEnabled()) onLock();
+  };
+  slider.onpointercancel = resetSlider;
+  slider.onkeydown = event => {
+    if (isEnabled() && (event.key === 'End' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      onLock();
+    }
+  };
 }
 
 const AVATARS = [
@@ -714,7 +757,7 @@ function render() {
 
           <p class="muted">
             ${config.mode === 'standard'
-              ? '4–8 connected players. 10 stories; 1/2 Game Double Points.'
+              ? '3–8 connected players. 10 stories; 1/2 Game Double Points.'
               : `Exactly ${config.playerCount} ${config.couples ? 'complete, connected teams' : 'connected players'} are needed to start. Each ${config.couples ? 'team' : 'player'} contributes ${config.minStories}–${Number(config.minStories) + 2} stories.`}
             The host plays by joining on a phone.
           </p>
@@ -824,12 +867,17 @@ function render() {
                 maxlength="500"
                 ${index < minimumSubmission ? 'required' : ''}
               ></textarea>
+
+              <p class="privacy-warning" data-story-privacy-warning role="status" aria-live="polite" hidden>
+                This story mentions a specific family or relationship that could identify you. Consider a vaguer term like “family member,” “parent,” “significant other,” or “loved one.”
+              </p>
             `).join('')}
 
-            <p id="story-privacy-warning" class="privacy-warning" role="status" aria-live="polite" hidden>
-              This story includes a specific family or relationship word that could identify you. Consider a vaguer term instead: “family member,” “parent,” “significant other,” or “loved one.”
-            </p>
-
+            <p class="muted">Complete the required stories, then swipe right to lock them in. You can also use the button below.</p>
+            <div id="story-slider" class="vote-slider" role="slider" aria-label="Swipe right to lock in your stories" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1">
+              <span id="story-slider-label">Complete required stories to begin</span>
+              <span class="vote-slider-thumb" aria-hidden="true">&rsaquo;&rsaquo;</span>
+            </div>
             <button>Lock in stories</button>
           </form>
 
@@ -1100,7 +1148,7 @@ function updateRulesDialog() {
         : `The second half of the ${rules.storyCount}-story game doubles all points.`;
 
   $('rules-players').textContent = rules.mode === 'standard'
-    ? '4–8 players each write 3–5 completely true stories about the theme.'
+    ? '3–8 players each write 3–5 completely true stories about the theme.'
     : couples
       ? `${rules.playerCount} teams, with exactly two players per team. Each team submits ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`
       : `${rules.playerCount} players each submit ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`;
@@ -1117,7 +1165,7 @@ function updateHostStartButton() {
   if (!button || !state) return;
 
   const expected = config.mode === 'standard'
-    ? state.players.length >= 4 && state.players.length <= 8
+    ? state.players.length >= 3 && state.players.length <= 8
     : state.players.length === Number(config.playerCount);
   const teamsReady = !config.couples ||
     state.players.every(player => player.memberNames.length === 2);
@@ -1321,13 +1369,28 @@ function wire() {
 
     const values = () =>
       storyInputs.map(input => input.value);
+    const storySlider = $('story-slider');
+    const updateStorySlider = () => {
+      const ready = storyInputs
+        .filter(input => input.required)
+        .every(input => input.value.trim().length > 0);
+
+      storySlider.setAttribute('aria-disabled', String(!ready));
+      storySlider.tabIndex = ready ? 0 : -1;
+      $('story-slider-label').textContent = ready
+        ? 'Swipe right to lock in your stories'
+        : 'Complete required stories to begin';
+    };
 
     $('stories-form').oninput = () => {
       save(draftKey(), values());
       updateStoryPrivacyWarning();
+      updateStorySlider();
     };
 
     updateStoryPrivacyWarning();
+    updateStorySlider();
+    wireSwipeSlider(storySlider, () => $('stories-form').requestSubmit());
 
     $('stories-form').onsubmit = event => {
       event.preventDefault();
@@ -1407,45 +1470,7 @@ function wire() {
   });
 
   const voteSlider = $('vote-slider');
-  if (voteSlider) {
-    let startX = 0;
-    let startY = 0;
-    let progress = 0;
-    const resetSlider = () => {
-      progress = 0;
-      voteSlider.style.setProperty('--swipe-progress', '0%');
-      voteSlider.style.setProperty('--swipe-x', '0px');
-      voteSlider.setAttribute('aria-valuenow', '0');
-    };
-    voteSlider.onpointerdown = event => {
-      if (!selectedVote || !event.target.closest('.vote-slider-thumb')) return;
-      startX = event.clientX;
-      startY = event.clientY;
-      voteSlider.setPointerCapture(event.pointerId);
-    };
-    voteSlider.onpointermove = event => {
-      if (!voteSlider.hasPointerCapture(event.pointerId)) return;
-      const travel = Math.max(1, voteSlider.clientWidth - 54);
-      progress = Math.max(0, Math.min(1, (event.clientX - startX) / travel));
-      voteSlider.style.setProperty('--swipe-progress', `${progress * 100}%`);
-      voteSlider.style.setProperty('--swipe-x', `${progress * travel}px`);
-      voteSlider.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
-    };
-    voteSlider.onpointerup = event => {
-      if (!voteSlider.hasPointerCapture(event.pointerId)) return;
-      voteSlider.releasePointerCapture(event.pointerId);
-      const completed = progress >= .88 && Math.abs(event.clientY - startY) < 70;
-      resetSlider();
-      if (completed) lockVote();
-    };
-    voteSlider.onpointercancel = resetSlider;
-    voteSlider.onkeydown = event => {
-      if (selectedVote && (event.key === 'End' || event.key === 'ArrowRight')) {
-        event.preventDefault();
-        lockVote();
-      }
-    };
-  }
+  if (voteSlider) wireSwipeSlider(voteSlider, lockVote);
 
   if ($('speak')) {
     $('speak').onclick = () => {

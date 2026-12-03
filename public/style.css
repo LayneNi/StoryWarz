@@ -280,6 +280,7 @@ form > button,
 
 .vote-slider::before {
   position: absolute;
+  z-index: 0;
   inset: 0 auto 0 0;
   width: var(--swipe-progress, 0%);
   background: linear-gradient(100deg, #a91128, #f22d43);
@@ -302,11 +303,32 @@ form > button,
   animation: vote-iridescent 2s linear infinite;
 }
 
+.vote-slider[aria-disabled="false"]::after {
+  position: absolute;
+  inset: -60% -30%;
+  z-index: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 26%,
+    #ffffff12 39%,
+    #ffb1d44d 47%,
+    #6df2d688 52%,
+    #8caaff55 59%,
+    #ffffff10 66%,
+    transparent 76%
+  );
+  content: "";
+  pointer-events: none;
+  transform: translateX(-35%) skewX(-12deg);
+  animation: swipe-flow 2.8s ease-in-out infinite;
+}
+
 .vote-slider[aria-disabled="false"]:active {
   cursor: grabbing;
 }
 
-#vote-slider-label {
+#vote-slider-label,
+#story-slider-label {
   position: relative;
   z-index: 1;
   pointer-events: none;
@@ -356,6 +378,12 @@ form > button,
 @keyframes vote-iridescent {
   0% { background-position: 0% 50%; }
   100% { background-position: 100% 50%; }
+}
+
+@keyframes swipe-flow {
+  0% { transform: translateX(-35%) skewX(-12deg); opacity: .25; }
+  50% { opacity: .8; }
+  100% { transform: translateX(35%) skewX(-12deg); opacity: .25; }
 }
 
 @keyframes vote-shine {
@@ -2088,16 +2116,17 @@ body[data-role="host"] .person .identity.has-team-color,
 }
 
 #roster.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
-  justify-content: stretch;
+  justify-content: center;
 }
 
 #roster.grid .person {
-  width: auto;
+  flex: 0 1 18rem;
+  width: 100%;
   min-width: 0;
-  max-width: none;
+  max-width: 20rem;
 }
 
 @media (max-width: 1024px) {
@@ -2139,16 +2168,6 @@ body[data-role="host"] .person .identity.has-team-color,
   .theme-menu,
   .phone-score-popover {
     background: #160d11;
-  }
-}
-
-@media (min-width: 561px) and (max-width: 900px) {
-  #roster.grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  #roster.grid .person:last-child:nth-child(odd) {
-    grid-column: span 2;
   }
 }
 
@@ -2245,12 +2264,7 @@ body[data-role="host"] .person .identity.has-team-color,
   }
 
   #roster.grid {
-    grid-template-columns: minmax(0, 1fr);
     gap: .4rem;
-  }
-
-  #roster.grid .person:last-child:nth-child(odd) {
-    grid-column: auto;
   }
 
   body[data-role="host"] .person small {
@@ -2343,7 +2357,7 @@ body[data-role="host"] .person .identity.has-team-color,
 
   .person .identity {
     gap: .35rem;
-    font-size: .9rem;
+    font-size: 1rem;
   }
 
   .result-row .identity {
@@ -2361,6 +2375,7 @@ body[data-role="host"] .person .identity.has-team-color,
   .vote-choice.is-selected::after,
   .vote-slider[aria-disabled="false"],
   .vote-slider[aria-disabled="false"]::before,
+  .vote-slider[aria-disabled="false"]::after,
   .vote-locked {
     animation: none !important;
   }
@@ -2403,4 +2418,65 @@ body[data-role="host"] .person .identity.has-team-color,
   border: 1px solid color-mix(in srgb, var(--team-color) 45%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--team-color) 9%, transparent);
+}
+
+.person {
+  min-height: 3.75rem;
+}
+
+body[data-role="host"] .person {
+  min-height: 3.75rem;
+  padding: .45rem .65rem;
+  gap: .1rem .35rem;
+}
+
+.person .identity,
+body[data-role="host"] .person .identity {
+  gap: .5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.person .avatar {
+  width: 2.2rem;
+  height: 2.2rem;
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 700;
+  text-shadow: none;
+}
+
+.person .connection-icon {
+  flex: 0 0 auto;
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.person .connection-icon svg {
+  width: .9rem;
+  height: .9rem;
+}
+
+.person .user-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.person small {
+  min-width: 0;
+  flex-wrap: wrap;
+  line-height: 1.2;
+  white-space: normal;
+}
+
+.person .team-label {
+  font-size: .62rem;
+  font-weight: 650;
+}
+
+.privacy-warning {
+  margin: .45rem 0;
 }

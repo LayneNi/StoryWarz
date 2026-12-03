@@ -80,7 +80,39 @@ const THEMES = [
     'Siblings, parents, and memories of growing up.'
   ],
   ['Injuries & Close Calls', 'Stitches, broken bones, or lucky escapes.'],
-  ['Food & Dining', 'Restaurant disasters or terrible cooking experiments.']
+  ['Food & Dining', 'Restaurant disasters or terrible cooking experiments.'],
+  [
+    'Sports & Competition',
+    'Big wins, embarrassing losses, or pressure-filled moments.'
+  ],
+  [
+    'Pets & Animals',
+    'Pet antics, animal encounters, or unexpectedly wild moments.'
+  ],
+  [
+    'Friends & Roommates',
+    'Friendship mishaps, roommate habits, or plans gone sideways.'
+  ],
+  [
+    'Technology & Internet',
+    'Tech fails, online mix-ups, or messages sent to the wrong person.'
+  ],
+  [
+    'Shopping & Money',
+    'Bargains, impulse buys, lost wallets, or checkout surprises.'
+  ],
+  [
+    'Public Moments',
+    'Stage fright, karaoke, speeches, or accidental attention.'
+  ],
+  [
+    'Neighbors & Community',
+    'Unexpected favors, local characters, or community events.'
+  ],
+  [
+    'Hobbies & Creative Projects',
+    'Crafting mishaps, new hobbies, or projects that took over.'
+  ]
 ];
 
 const token = () => randomBytes(24).toString('hex');
@@ -414,9 +446,11 @@ function view(room, person) {
                   const target = groups.find(group => group.id === vote.authorId);
 
                   return {
+                    voterId: voter?.id || '',
                     voterName: voter?.name || 'Unknown player',
-                    voterTeam: voterGroup?.name || '',
-                    voterColor: voterGroup?.teamColor || null,
+                    voterTeam: room.rules.couples ? voterGroup?.name || '' : '',
+                    voterColor: voter?.avatarColor || null,
+                    voterTeamColor: voterGroup?.teamColor || null,
                     targetName: target?.name || 'Unknown player',
                     targetColor: target?.teamColor || null
                   };

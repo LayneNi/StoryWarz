@@ -44,6 +44,59 @@ const escapeHTML = value =>
     "'": '&#39;'
   }[character]));
 
+const customSelectHeart = '<svg class="custom-select-heart" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg>';
+
+function customSelect(id, options, value) {
+  const selectedValue = String(value);
+  const selectedOption = options.find(option => String(option.value) === selectedValue);
+  const optionContent = option => `
+    ${option.icon === 'heart' && !option.iconAfter ? customSelectHeart : ''}
+    <span class="custom-select-label">${escapeHTML(option.label)}</span>
+    ${option.icon === 'heart' && option.iconAfter ? customSelectHeart : ''}
+  `;
+
+  return `
+    <div class="custom-select" data-custom-select="${id}">
+      <button
+        id="${id}"
+        class="custom-select-toggle"
+        type="button"
+        data-value="${escapeHTML(selectedValue)}"
+        aria-haspopup="listbox"
+        aria-expanded="false"
+        aria-controls="${id}-menu"
+        aria-labelledby="${id}-label ${id}-value"
+      >
+        <span id="${id}-value" class="custom-select-value">${optionContent(selectedOption || { label: selectedValue })}</span>
+        <span class="custom-select-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </span>
+      </button>
+      <div
+        id="${id}-menu"
+        class="theme-menu custom-select-menu"
+        role="listbox"
+        aria-labelledby="${id}-label"
+        hidden
+      >
+        ${options.map(option => `
+          <button
+            class="custom-select-option"
+            type="button"
+            role="option"
+            tabindex="-1"
+            aria-selected="${String(option.value) === selectedValue}"
+            data-value="${escapeHTML(option.value)}"
+            data-icon="${option.icon === 'heart' ? 'heart' : ''}"
+          >${optionContent(option)}</button>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function read(key) {
   try {
     return JSON.parse(localStorage.getItem(key));
@@ -225,7 +278,28 @@ const AVATARS = [
 ];
 
 function avatar(player) {
-  const initial = Array.from(String(player.name || '').trim())[0] || '?';
+  const letters = Array.from(String(player.name || '').trim());
+  let initialLength = 1;
+  const participants = state?.participants || [];
+
+  while (initialLength < letters.length) {
+    const prefix = letters
+      .slice(0, initialLength)
+      .join('')
+      .toLocaleLowerCase();
+    const hasDuplicate = participants.some(participant =>
+      participant.id !== player.id &&
+      Array.from(String(participant.name || '').trim())
+        .slice(0, initialLength)
+        .join('')
+        .toLocaleLowerCase() === prefix
+    );
+
+    if (!hasDuplicate) break;
+    initialLength += 1;
+  }
+
+  const initial = letters.slice(0, initialLength).join('') || '?';
   const color = /^#[\da-f]{6}$/i.test(player.avatarColor)
     ? player.avatarColor
     : '#ff6b7b';
@@ -695,58 +769,60 @@ function render() {
 
                 <div class="custom-rules-grid">
                   <div>
-                    <label for="player-count">
+                    <label id="player-count-label">
                       ${config.couples ? 'Number of teams' : 'Player count'}
                     </label>
-                    <select id="player-count">
-                      ${Array.from(
+                    ${customSelect(
+                      'player-count',
+                      Array.from(
                         { length: maximumPlayerCount - minimumPlayerCount + 1 },
-                        (_, index) => index + minimumPlayerCount
-                      ).map(count => `
-                        <option value="${count}" ${Number(config.playerCount) === count ? 'selected' : ''}>
-                          ${count}
-                        </option>
-                      `).join('')}
-                    </select>
+                        (_, index) => {
+                          const count = index + minimumPlayerCount;
+                          return { value: count, label: String(count) };
+                        }
+                      ),
+                      config.playerCount
+                    )}
                     <small>${config.couples
                       ? 'Each team has exactly two players.'
                       : 'Choose 3–15 individual players.'}</small>
                   </div>
                   <div>
-                    <label for="story-count">Story game count</label>
-                    <select id="story-count">
-                      ${Array.from({ length: 30 }, (_, index) => index + 1)
-                        .map(count => `
-                          <option value="${count}" ${Number(config.storyCount) === count ? 'selected' : ''}>
-                            ${count}
-                          </option>
-                        `).join('')}
-                    </select>
+                    <label id="story-count-label">Story game count</label>
+                    ${customSelect(
+                      'story-count',
+                      Array.from({ length: 30 }, (_, index) => {
+                        const count = index + 1;
+                        return { value: count, label: String(count) };
+                      }),
+                      config.storyCount
+                    )}
                   </div>
                   <div>
-                    <label for="stories-per-player">Stories per ${config.couples ? 'team' : 'player'}</label>
-                    <select id="stories-per-player">
-                      ${[[3, 5], [4, 6], [5, 7], [6, 8]].map(([minimum, maximum]) => `
-                        <option value="${minimum}" ${Number(config.minStories) === minimum ? 'selected' : ''}>
-                          ${minimum}–${maximum}
-                        </option>
-                      `).join('')}
-                    </select>
+                    <label id="stories-per-player-label">Stories per ${config.couples ? 'team' : 'player'}</label>
+                    ${customSelect(
+                      'stories-per-player',
+                      [[3, 5], [4, 6], [5, 7], [6, 8]].map(([minimum, maximum]) => ({
+                        value: minimum,
+                        label: `${minimum}–${maximum}`
+                      })),
+                      config.minStories
+                    )}
                   </div>
                   <div>
-                    <label for="double-points">Double points</label>
-                    <select id="double-points">
-                      <option value="none" ${config.doublePoints === 'none' ? 'selected' : ''}>None</option>
-                      <option value="half" ${config.doublePoints === 'half' ? 'selected' : ''}>Half game</option>
-                      <option value="last" ${config.doublePoints === 'last' ? 'selected' : ''}>Last story only</option>
-                    </select>
+                    <label id="double-points-label">Double points</label>
+                    ${customSelect('double-points', [
+                      { value: 'none', label: 'None' },
+                      { value: 'half', label: 'Half game' },
+                      { value: 'last', label: 'Last story only' }
+                    ], config.doublePoints)}
                   </div>
                   <div>
-                    <label for="couples-mode">Couples mode</label>
-                    <select id="couples-mode">
-                      <option value="off" ${!config.couples ? 'selected' : ''}>Off</option>
-                      <option value="on" ${config.couples ? 'selected' : ''}>On</option>
-                    </select>
+                    <label id="couples-mode-label">Couples mode</label>
+                    ${customSelect('couples-mode', [
+                      { value: 'off', label: 'Off' },
+                      { value: 'on', label: 'On', icon: 'heart', iconAfter: true }
+                    ], config.couples ? 'on' : 'off')}
                   </div>
                 </div>
                 <p id="custom-rule-warning" class="muted" role="status"></p>
@@ -873,12 +949,11 @@ function render() {
               </p>
             `).join('')}
 
-            <p class="muted">Complete the required stories, then swipe right to lock them in. You can also use the button below.</p>
+            <p class="muted">Complete the required stories, then swipe right to lock them in.</p>
             <div id="story-slider" class="vote-slider" role="slider" aria-label="Swipe right to lock in your stories" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1">
               <span id="story-slider-label">Complete required stories to begin</span>
               <span class="vote-slider-thumb" aria-hidden="true">&rsaquo;&rsaquo;</span>
             </div>
-            <button>Lock in stories</button>
           </form>
 
           ${s.rules.couples && s.me.teamStories.length
@@ -1121,10 +1196,22 @@ function render() {
     const votes = s.round.votes || [];
     $('live-votes').innerHTML = votes.length
       ? votes.map(vote => `
-          <li>
-            <strong style="${teamColorStyle({ teamColor: vote.voterColor })}">${escapeHTML(vote.voterName)}</strong>
-            ${vote.voterTeam ? ` <span style="${teamColorStyle({ teamColor: vote.voterColor })}">(${escapeHTML(vote.voterTeam)})</span>` : ''}
-            voted for <strong style="${teamColorStyle({ teamColor: vote.targetColor })}">${escapeHTML(vote.targetName)}</strong>
+          <li class="live-vote-token" style="${teamColorStyle({ teamColor: vote.voterColor })}">
+            <div class="live-vote-user">
+              ${avatar({
+                id: vote.voterId,
+                name: vote.voterName,
+                avatarColor: vote.voterColor
+              })}
+              <strong class="live-vote-name">${escapeHTML(vote.voterName)}</strong>
+            </div>
+            ${s.rules.couples && vote.voterTeam
+              ? `<span class="live-vote-team" style="${teamColorStyle({ teamColor: vote.voterTeamColor })}">Team: ${escapeHTML(vote.voterTeam)}</span>`
+              : ''}
+            <div class="live-vote-choice">
+              <span>Voted for</span>
+              <strong style="${teamColorStyle({ teamColor: vote.targetColor })}">${escapeHTML(vote.targetName)}</strong>
+            </div>
           </li>
         `).join('')
       : '<li>Waiting for the first vote…</li>';
@@ -1297,6 +1384,9 @@ function wire() {
       if (menu && !event.target.closest('.theme-picker')) {
         closeThemeMenu(false);
       }
+      customSelects.forEach(root => {
+        if (!root.contains(event.target)) closeCustomSelect(root);
+      });
     };
 
     $('custom').oninput = () => {
@@ -1305,45 +1395,100 @@ function wire() {
 
     $('custom').onchange = () => action('configure', configData());
 
-    const playerCount = $('player-count');
-    const storyCount = $('story-count');
-    const storiesPerPlayer = $('stories-per-player');
-    const doublePoints = $('double-points');
-    const couplesMode = $('couples-mode');
+    const customSelects = [...document.querySelectorAll('.custom-select')];
+    const closeCustomSelect = (root, restoreFocus = false) => {
+      const toggle = root.querySelector('.custom-select-toggle');
+      const menu = root.querySelector('.custom-select-menu');
+      if (!toggle || !menu) return;
 
-    if (playerCount) {
-      const updateCustomConfig = () => {
-        if (playerCount) config.playerCount = Number(playerCount.value);
-        if (storyCount) config.storyCount = Number(storyCount.value);
-        if (storiesPerPlayer) config.minStories = Number(storiesPerPlayer.value);
-        if (doublePoints) config.doublePoints = doublePoints.value;
-        if (couplesMode) config.couples = couplesMode.value === 'on';
-        action('configure', configData());
-        updateProgress();
+      menu.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+      root.classList.remove('is-open');
+      if (restoreFocus) toggle.focus();
+    };
+
+    const openCustomSelect = root => {
+      const toggle = root.querySelector('.custom-select-toggle');
+      const menu = root.querySelector('.custom-select-menu');
+      if (!toggle || !menu) return;
+
+      menu.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      root.classList.add('is-open');
+      (menu.querySelector('[aria-selected="true"]') || menu.querySelector('[role="option"]'))?.focus();
+    };
+
+    customSelects.forEach(root => {
+      const id = root.dataset.customSelect;
+      const toggle = root.querySelector('.custom-select-toggle');
+      const menu = root.querySelector('.custom-select-menu');
+      const options = [...menu.querySelectorAll('[role="option"]')];
+
+      toggle.onclick = () => {
+        if (menu.hidden) openCustomSelect(root);
+        else closeCustomSelect(root);
       };
 
-      [playerCount, storyCount, storiesPerPlayer, doublePoints, couplesMode]
-        .filter(Boolean)
-        .forEach(select => {
-          select.onchange = () => {
-            if (select === couplesMode) {
-              config.couples = couplesMode.value === 'on';
-              const minimumCount = config.couples ? 2 : 3;
-              const maximumCount = config.couples ? 10 : 15;
-              config.playerCount = Math.max(
-                minimumCount,
-                Math.min(maximumCount, Number(config.playerCount) || 4)
-              );
-              renderKey = null;
-              render();
-              action('configure', configData());
-              return;
-            }
+      toggle.onkeydown = event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          openCustomSelect(root);
+        }
+      };
 
-            updateCustomConfig();
-          };
-        });
-    }
+      root.onfocusout = event => {
+        if (!root.contains(event.relatedTarget)) closeCustomSelect(root);
+      };
+
+      options.forEach((option, index) => {
+        option.onclick = () => {
+          const value = option.dataset.value;
+          const label = option.querySelector('.custom-select-label').textContent.trim();
+          options.forEach(item => {
+            item.setAttribute('aria-selected', String(item === option));
+          });
+          toggle.dataset.value = value;
+          $(`${id}-value`).innerHTML = `${option.dataset.icon === 'heart' ? customSelectHeart : ''}<span class="custom-select-label">${escapeHTML(label)}</span>`;
+          closeCustomSelect(root);
+
+          if (id === 'player-count') config.playerCount = Number(value);
+          else if (id === 'story-count') config.storyCount = Number(value);
+          else if (id === 'stories-per-player') config.minStories = Number(value);
+          else if (id === 'double-points') config.doublePoints = value;
+          else if (id === 'couples-mode') {
+            config.couples = value === 'on';
+            const minimumCount = config.couples ? 2 : 3;
+            const maximumCount = config.couples ? 10 : 15;
+            config.playerCount = Math.max(
+              minimumCount,
+              Math.min(maximumCount, Number(config.playerCount) || 4)
+            );
+            renderKey = null;
+            render();
+            action('configure', configData());
+            return;
+          }
+
+          toggle.focus();
+          action('configure', configData());
+          updateProgress();
+        };
+
+        option.onkeydown = event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            closeCustomSelect(root, true);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const direction = event.key === 'ArrowDown' ? 1 : -1;
+            options[(index + direction + options.length) % options.length].focus();
+          } else if (event.key === 'Home' || event.key === 'End') {
+            event.preventDefault();
+            options[event.key === 'Home' ? 0 : options.length - 1].focus();
+          }
+        };
+      });
+    });
 
     $('start-form').onsubmit = event => {
       event.preventDefault();

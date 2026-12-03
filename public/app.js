@@ -22,10 +22,17 @@ let renderKey;
 let animatedRound;
 let pending = false;
 let copyFeedbackTimer;
+let hostConfigHydrated = false;
 
 let config = {
+  mode: 'standard',
   theme: '0',
-  custom: ''
+  custom: '',
+  playerCount: 4,
+  storyCount: 10,
+  minStories: 3,
+  doublePoints: 'half',
+  couples: false
 };
 
 const escapeHTML = value =>
@@ -136,8 +143,31 @@ function draftKey() {
 function name(id) {
   return (
     state.players.find(player => player.id === id)?.name ||
+    state.participants.find(player => player.id === id)?.name ||
     'Unknown player'
   );
+}
+
+function configData() {
+  return {
+    ...config,
+    playerCount: Number(config.playerCount),
+    storyCount: Number(config.storyCount),
+    minStories: Number(config.minStories)
+  };
+}
+
+function updateStoryPrivacyWarning() {
+  const warning = $('story-privacy-warning');
+
+  if (!warning) return;
+
+  const identifyingWords =
+    /\b(?:brothers?|sisters?|girlfriends?|boyfriends?|moms?|mothers?|dads?|fathers?)(?:['’]s)?\b/i;
+  const hasIdentifyingWord = [...document.querySelectorAll('[data-story-input]')]
+    .some(input => identifyingWords.test(input.value));
+
+  warning.hidden = !hasIdentifyingWord;
 }
 
 const AVATARS = [
@@ -166,10 +196,14 @@ function avatar(player) {
 
 function connectionIcon(player) {
   const connected = Boolean(player?.connected);
+  const teamColor = /^#[\da-f]{6}$/i.test(player?.teamColor || '')
+    ? player.teamColor
+    : '';
 
   return `
     <span
-      class="connection-icon ${connected ? 'is-online' : 'is-offline'}"
+      class="connection-icon ${connected ? 'is-online' : 'is-offline'} ${teamColor ? 'has-team-color' : ''}"
+      ${teamColor ? `style="--team-color:${teamColor}"` : ''}
       role="img"
       aria-label="${connected ? 'Connected' : 'Disconnected'}"
       title="${connected ? 'Connected' : 'Disconnected'}"
@@ -181,6 +215,12 @@ function connectionIcon(player) {
       </svg>
     </span>
   `;
+}
+
+function teamColorStyle(player) {
+  return /^#[\da-f]{6}$/i.test(player?.teamColor || '')
+    ? `--team-color:${player.teamColor}`
+    : '';
 }
 
 function questionMarkIcon() {
@@ -299,6 +339,21 @@ socket.on('closed', message => {
 });
 
 socket.on('state', next => {
+  if (role === 'host' && !hostConfigHydrated) {
+    config.mode = next.rules.mode;
+    config.playerCount = next.rules.playerCount || 4;
+    config.storyCount = next.rules.storyCount;
+    config.minStories = next.rules.minStories;
+    config.doublePoints = next.rules.doublePoints;
+    config.couples = next.rules.couples;
+    const savedThemeIndex = next.themes.findIndex(
+      theme => theme[0] === next.theme[0]
+    );
+    config.theme = savedThemeIndex < 0 ? '0' : String(savedThemeIndex);
+    config.custom = savedThemeIndex < 0 ? next.theme[0] : '';
+    hostConfigHydrated = true;
+  }
+
   state = next;
   render();
 });
@@ -358,7 +413,20 @@ function initial() {
     `;
 
   if (role === 'host') {
-    $('create').onclick = () => action('create');
+    $('create').onclick = () => {
+      config = {
+        mode: 'standard',
+        theme: '0',
+        custom: '',
+        playerCount: 4,
+        storyCount: 10,
+        minStories: 3,
+        doublePoints: 'half',
+        couples: false
+      };
+      hostConfigHydrated = false;
+      action('create');
+    };
   } else {
     const code =
       new URLSearchParams(location.search).get('room') || '';
@@ -386,9 +454,10 @@ function leaderboard(finalScore = false) {
     .map((player, index) => `
       <div class="row score-row ${finalScore ? `final-rank rank-${Math.min(index + 1, 3)}` : ''}">
         ${finalScore ? `<span class="rank-badge">${index === 0 ? '1st' : `${index + 1}${index === 1 ? 'nd' : index === 2 ? 'rd' : 'th'}`}</span>` : ''}
-        <span class="identity">
+        <span class="identity ${player.teamColor ? 'has-team-color' : ''}" style="${teamColorStyle(player)}">
+          ${avatar(player)}
           ${connectionIcon(player)}
-          ${escapeHTML(player.name)}
+          <span class="user-name">${escapeHTML(player.name)}</span>
         </span>
         <b>${player.score} pts</b>
       </div>
@@ -433,6 +502,9 @@ function scorePanel(finalScore = false) {
 function render() {
   const s = state;
   const r = s.round;
+  const minimumPlayerCount = config.couples ? 2 : 3;
+  const maximumPlayerCount = config.couples ? 10 : 15;
+  updateRulesDialog();
 
   if ($('phone-controller-eyebrow')) {
     $('phone-controller-eyebrow').hidden = s.phase !== 'lobby';
@@ -449,8 +521,13 @@ function render() {
     s.gameId,
     s.phase,
     r?.id,
+    s.rules.mode,
+    s.rules.playerCount,
+    s.rules.couples,
     s.me?.ready,
-    s.me?.voted
+    s.me?.voted,
+    s.me?.needsTeam,
+    s.me?.submitted
   ].join(':');
 
   if (key !== renderKey) {
@@ -504,59 +581,141 @@ function render() {
           ${roster()}
 
           <form id="start-form" class="host-setup">
-            <label for="theme-toggle">Story category</label>
-
-            <div class="theme-picker">
+            <div class="host-tabs" role="tablist" aria-label="Game type">
               <button
-                id="theme-toggle"
-                class="theme-toggle"
                 type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false"
-                aria-controls="theme-menu"
-              >
-                <span id="theme-value">
-                  ${escapeHTML(s.themes[Number(config.theme)]?.[0] || s.themes[0][0])}
-                </span>
-                <span class="theme-toggle-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24">
-                    <path d="m7 10 5 5 5-5"/>
-                    <path d="M8 6h8"/>
-                  </svg>
-                </span>
-              </button>
-              <div
-                id="theme-menu"
-                class="theme-menu"
-                role="listbox"
-                aria-label="Story category"
-                hidden
-              >
-                ${s.themes.map((theme, index) => `
-                  <button
-                    class="theme-option"
-                    type="button"
-                    role="option"
-                    aria-selected="${index === Number(config.theme)}"
-                    data-theme="${index}"
-                  >
-                    ${escapeHTML(theme[0])}
-                  </button>
-                `).join('')}
-              </div>
+                role="tab"
+                aria-selected="${config.mode === 'standard'}"
+                data-mode="standard"
+              >Standard game</button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${config.mode === 'custom'}"
+                data-mode="custom"
+              >Custom Game</button>
             </div>
 
-            <label for="custom">
-              Or enter a custom theme
-            </label>
+            ${config.mode === 'standard'
+              ? `
+                <label for="theme-toggle">Story category</label>
+                <div class="theme-picker">
+                  <button
+                    id="theme-toggle"
+                    class="theme-toggle"
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    aria-controls="theme-menu"
+                  >
+                    <span id="theme-value">
+                      ${escapeHTML(s.themes[Number(config.theme)]?.[0] || s.themes[0][0])}
+                    </span>
+                    <span class="theme-toggle-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <path d="m7 10 5 5 5-5"/>
+                        <path d="M8 6h8"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <div
+                    id="theme-menu"
+                    class="theme-menu"
+                    role="listbox"
+                    aria-label="Story category"
+                    hidden
+                  >
+                    ${s.themes.map((theme, index) => `
+                      <button
+                        class="theme-option"
+                        type="button"
+                        role="option"
+                        aria-selected="${index === Number(config.theme)}"
+                        data-theme="${index}"
+                      >
+                        ${escapeHTML(theme[0])}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+                <label for="custom">Or enter a custom theme</label>
+                <input id="custom" maxlength="80" placeholder="Optional">
+              `
+              : `
+                <label for="custom">Your custom theme idea</label>
+                <input
+                  id="custom"
+                  maxlength="80"
+                  placeholder="What should everyone tell a true story about?"
+                  required
+                >
 
-            <input id="custom" maxlength="80">
+                <div class="custom-rules-grid">
+                  <div>
+                    <label for="player-count">
+                      ${config.couples ? 'Number of teams' : 'Player count'}
+                    </label>
+                    <select id="player-count">
+                      ${Array.from(
+                        { length: maximumPlayerCount - minimumPlayerCount + 1 },
+                        (_, index) => index + minimumPlayerCount
+                      ).map(count => `
+                        <option value="${count}" ${Number(config.playerCount) === count ? 'selected' : ''}>
+                          ${count}
+                        </option>
+                      `).join('')}
+                    </select>
+                    <small>${config.couples
+                      ? 'Each team has exactly two players.'
+                      : 'Choose 3–15 individual players.'}</small>
+                  </div>
+                  <div>
+                    <label for="story-count">Story game count</label>
+                    <select id="story-count">
+                      ${Array.from({ length: 30 }, (_, index) => index + 1)
+                        .map(count => `
+                          <option value="${count}" ${Number(config.storyCount) === count ? 'selected' : ''}>
+                            ${count}
+                          </option>
+                        `).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <label for="stories-per-player">Stories per ${config.couples ? 'team' : 'player'}</label>
+                    <select id="stories-per-player">
+                      ${[[3, 5], [4, 6], [5, 7], [6, 8]].map(([minimum, maximum]) => `
+                        <option value="${minimum}" ${Number(config.minStories) === minimum ? 'selected' : ''}>
+                          ${minimum}–${maximum}
+                        </option>
+                      `).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <label for="double-points">Double points</label>
+                    <select id="double-points">
+                      <option value="none" ${config.doublePoints === 'none' ? 'selected' : ''}>None</option>
+                      <option value="half" ${config.doublePoints === 'half' ? 'selected' : ''}>Half game</option>
+                      <option value="last" ${config.doublePoints === 'last' ? 'selected' : ''}>Last story only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="couples-mode">Couples mode</label>
+                    <select id="couples-mode">
+                      <option value="off" ${!config.couples ? 'selected' : ''}>Off</option>
+                      <option value="on" ${config.couples ? 'selected' : ''}>On</option>
+                    </select>
+                  </div>
+                </div>
+                <p id="custom-rule-warning" class="muted" role="status"></p>
+              `}
 
-          <button id="start-game">Start writing</button>
+            <button id="start-game">Start writing</button>
           </form>
 
           <p class="muted">
-            Need 4–8 connected players to start.
+            ${config.mode === 'standard'
+              ? '4–8 connected players. 10 stories; 1/2 Game Double Points.'
+              : `Exactly ${config.playerCount} ${config.couples ? 'complete, connected teams' : 'connected players'} are needed to start. Each ${config.couples ? 'team' : 'player'} contributes ${config.minStories}–${Number(config.minStories) + 2} stories.`}
             The host plays by joining on a phone.
           </p>
         `
@@ -570,6 +729,22 @@ function render() {
             and start.
           </p>
 
+          ${s.rules.couples
+            ? s.me.needsTeam
+              ? `
+                <p>Couples mode is on. Enter a new team name or the exact name of a team with one player.</p>
+                <form id="team-form">
+                  <label for="team-name">Team name</label>
+                  <input id="team-name" maxlength="20" required>
+                  <button>Join or create team</button>
+                </form>
+              `
+              : (() => {
+                  const me = s.participants.find(player => player.id === s.me.id);
+                  return `<p class="team-status">Your team: <strong class="team-label" style="${teamColorStyle(me)}">${escapeHTML(me?.teamName || '')}</strong></p>`;
+                })()
+            : ''}
+
           ${roster()}
         `;
     } else if (s.phase === 'writing') {
@@ -581,8 +756,14 @@ function render() {
       if (role === 'host') {
         content += `
           <p>
-            The game has 10 stories: the first 5 score normally, and the last 5 are double points.
-            Each player submits 3–5 stories; keep the author a secret.
+            ${s.rules.storyCount} stories will be played.
+            Each ${s.rules.couples ? 'team' : 'player'} contributes ${s.rules.minStories}–${s.rules.maxStories} stories.
+            Double points: ${s.rules.doublePoints === 'none'
+              ? 'off'
+              : s.rules.doublePoints === 'last'
+                ? 'last story only'
+                : 'second half of the game'}.
+            Keep the author a secret.
           </p>
 
           ${roster()}
@@ -591,39 +772,70 @@ function render() {
         `;
       } else if (s.me.ready) {
         content += `
-          <h2>Stories locked in!</h2>
+          <h2>${s.rules.couples ? 'Team stories are ready!' : 'Stories locked in!'}</h2>
 
           <p>
-            Watch the shared screen while everyone
-            finishes.
+            ${s.rules.couples
+              ? 'Your shared team story pool is locked. Watch the shared screen while everyone finishes.'
+              : 'Watch the shared screen while everyone finishes.'}
           </p>
+
+          ${s.rules.couples
+            ? `<div class="team-story-pool"><h3>Shared team story pool</h3>${s.me.teamStories.map((story, index) => `<p><b>${index + 1}.</b> ${escapeHTML(story)}</p>`).join('')}</div>`
+            : ''}
 
           ${roster()}
         `;
+      } else if (s.rules.couples && s.me.submitted) {
+        content += `
+          <h2>Your stories are in the shared pool.</h2>
+          <p>Your teammate can add stories to complete the team's ${s.rules.minStories}–${s.rules.maxStories} story pool.</p>
+          <div class="team-story-pool">
+            <h3>Shared team story pool (${s.me.teamStories.length}/${s.rules.maxStories})</h3>
+            ${s.me.teamStories.map((story, index) => `<p><b>${index + 1}.</b> ${escapeHTML(story)}</p>`).join('')}
+          </div>
+          ${roster()}
+        `;
       } else {
+        const minimumSubmission = s.rules.couples
+          ? Math.max(1, s.rules.minStories - s.me.teamStories.length)
+          : s.rules.minStories;
+        const maxSubmission = s.rules.couples
+          ? s.rules.maxStories - s.me.teamStories.length
+          : s.rules.maxStories;
+
         content += `
           <p>
-            Write 3–5 true stories.
-            The first 3 are required; the last 2 are optional.
+            Write ${minimumSubmission}–${maxSubmission} true stories.
+            Your ${s.rules.couples ? 'team' : 'player'} pool must contain ${s.rules.minStories}–${s.rules.maxStories} stories total.
             Maximum 500 characters each.
           </p>
 
           <form id="stories-form">
-            ${Array.from({ length: 5 }, (_, index) => `
+            ${Array.from({ length: maxSubmission }, (_, index) => `
               <label for="story-${index}">
                 Story ${index + 1}
-                ${index >= 3 ? '(optional)' : ''}
+                ${index >= minimumSubmission ? '(optional)' : ''}
               </label>
 
               <textarea
                 id="story-${index}"
+                data-story-input
                 maxlength="500"
-                ${index < 3 ? 'required' : ''}
+                ${index < minimumSubmission ? 'required' : ''}
               ></textarea>
             `).join('')}
 
+            <p id="story-privacy-warning" class="privacy-warning" role="status" aria-live="polite" hidden>
+              This story includes a specific family or relationship word that could identify you. Consider a vaguer term instead: “family member,” “parent,” “significant other,” or “loved one.”
+            </p>
+
             <button>Lock in stories</button>
           </form>
+
+          ${s.rules.couples && s.me.teamStories.length
+            ? `<div class="team-story-pool"><h3>Shared team story pool (${s.me.teamStories.length}/${s.rules.maxStories})</h3>${s.me.teamStories.map((story, index) => `<p><b>${index + 1}.</b> ${escapeHTML(story)}</p>`).join('')}</div>`
+            : ''}
         `;
       }
     } else if (s.phase === 'guessing') {
@@ -637,6 +849,10 @@ function render() {
             : ''}
         </div>
 
+        ${role === 'host' && r.multiplier === 2
+          ? '<button id="double-points-sound" class="quiet double-points-sound" type="button">Play Double Points Sound</button>'
+          : ''}
+
         <h1>Who wrote this?</h1>
 
         <p class="story" id="story-text">${escapeHTML(r.text)}</p>
@@ -649,15 +865,19 @@ function render() {
           <button id="speak" class="quiet">
             Read aloud
           </button>
+          <section class="live-votes" aria-live="polite">
+            <h2>Votes as they come in</h2>
+            <ul id="live-votes"></ul>
+          </section>
         `;
       } else if (s.me.voted) {
-        content += '<h2>Guess locked in.</h2>';
+        content += '<h2 class="vote-locked" role="status">Guess locked in!</h2>';
       } else {
         content += `
           <p>Tap a name to select it, then swipe right on the confirmation bar to lock in your vote. Swiping on a name will not submit it.</p>
 
           <div class="grid vote-grid">
-            ${s.players.filter(player => player.id !== s.me.id).map(player => `
+            ${s.players.filter(player => player.id !== s.me.competitorId).map(player => `
               <button class="vote-choice" data-vote="${player.id}" aria-pressed="false">
                 <span>${escapeHTML(player.name)}</span>
               </button>
@@ -674,6 +894,9 @@ function render() {
         ${role === 'player' ? scorePanel() : ''}
         <div class="results-layout">
           <div class="results-main">
+            ${role === 'host' && r.multiplier === 2
+              ? '<button id="double-points-sound" class="quiet double-points-sound" type="button">Play Double Points Sound</button>'
+              : ''}
             <p class="eyebrow">THE AUTHOR WAS…</p>
             <h1>${escapeHTML(name(r.authorId))}!</h1>
             <p class="story">${escapeHTML(r.text)}</p>
@@ -689,9 +912,10 @@ function render() {
 
                 return `
                   <div class="result-row ${result.author ? 'is-author' : ''}">
-                    <span class="identity result-player">
+                    <span class="identity result-player ${player?.teamColor ? 'has-team-color' : ''}" style="${teamColorStyle(player)}">
+                      ${avatar(player)}
                       ${connectionIcon(player)}
-                      <strong>${escapeHTML(name(result.playerId))}</strong>
+                      <strong class="user-name">${escapeHTML(name(result.playerId))}</strong>
                     </span>
                     <span class="result-detail">${detail}</span>
                     <b>+${result.points}</b>
@@ -737,7 +961,7 @@ function render() {
         <div class="archive-heading">
           <p class="eyebrow">THE WHOLE STORY</p>
           <h1>Story vault</h1>
-          <p>Every story submitted this game, with its author and whether it made the ten-round deck.</p>
+          <p>Every story submitted this game, with its author and whether it made the game deck.</p>
         </div>
         <div class="story-archive">
           ${(s.storyArchive || []).map(story => `
@@ -770,14 +994,20 @@ function render() {
   }
 
   if ($('roster')) {
-    $('roster').innerHTML = s.players.map(player => `
+    $('roster').innerHTML = s.participants.map(player => `
       <div class="person ${role === 'host' && !player.connected ? 'has-remove' : ''}">
-        <span class="identity">
+        <span class="identity ${player.teamColor ? 'has-team-color' : ''}" style="${teamColorStyle(player)}">
+          ${avatar(player)}
           ${connectionIcon(player)}
-          ${escapeHTML(player.name)}
+          <span class="user-name">${escapeHTML(player.name)}</span>
         </span>
 
         <small>
+          ${s.rules.couples && player.teamName
+            ? `<span class="ready-label team-label" style="${teamColorStyle(player)}">Team: ${escapeHTML(player.teamName)}</span>`
+            : s.rules.couples
+              ? '<span class="ready-label">Choose a team</span>'
+              : ''}
           <span class="connection-label ${player.connected ? 'is-online' : 'is-offline'}">
             ${player.connected ? 'Online' : 'Reconnecting'}
           </span>
@@ -785,8 +1015,8 @@ function render() {
           ${
             s.phase === 'writing'
               ? player.ready
-                ? `<span class="ready-label">${player.storyCount} stories ready</span>`
-                : '<span class="ready-label">Writing</span>'
+                ? `<span class="ready-label">${s.rules.couples ? 'Team pool ready' : `${player.storyCount} stories ready`}</span>`
+                : `<span class="ready-label">${s.rules.couples ? 'Team writing' : 'Writing'}</span>`
               : ''
           }
         </small>
@@ -826,11 +1056,81 @@ function render() {
   }
 
   if ($('start-game')) {
-    $('start-game').disabled =
-      s.players.length < 4 || s.players.some(player => !player.connected);
+    updateHostStartButton();
+  }
+
+  if ($('custom-rule-warning')) {
+    const minimumStories = Number(config.playerCount) * Number(config.minStories);
+    const storyCountFits = Number(config.storyCount) <= minimumStories;
+
+    $('custom-rule-warning').textContent = storyCountFits
+      ? `${config.storyCount} stories fit the minimum ${minimumStories} stories available across ${config.playerCount} ${config.couples ? 'teams' : 'players'}.`
+      : `Too many game stories: the minimum submissions provide ${minimumStories}, but the game needs ${config.storyCount}.`;
+    $('custom-rule-warning').classList.toggle('is-invalid', !storyCountFits);
+  }
+
+  if ($('live-votes')) {
+    const votes = s.round.votes || [];
+    $('live-votes').innerHTML = votes.length
+      ? votes.map(vote => `
+          <li>
+            <strong style="${teamColorStyle({ teamColor: vote.voterColor })}">${escapeHTML(vote.voterName)}</strong>
+            ${vote.voterTeam ? ` <span style="${teamColorStyle({ teamColor: vote.voterColor })}">(${escapeHTML(vote.voterTeam)})</span>` : ''}
+            voted for <strong style="${teamColorStyle({ teamColor: vote.targetColor })}">${escapeHTML(vote.targetName)}</strong>
+          </li>
+        `).join('')
+      : '<li>Waiting for the first vote…</li>';
   }
 
   updateProgress();
+}
+
+function updateRulesDialog() {
+  if (role !== 'host' || !state?.rules) return;
+
+  const { rules } = state;
+  const couples = rules.couples;
+  const unit = couples ? 'team' : 'player';
+  const doublePointsText = rules.doublePoints === 'none'
+    ? 'Double points are off.'
+    : rules.doublePoints === 'last'
+      ? 'Only the last story doubles all points.'
+      : rules.mode === 'standard'
+        ? '1/2 Game Double Points: stories 6–10 score double.'
+        : `The second half of the ${rules.storyCount}-story game doubles all points.`;
+
+  $('rules-players').textContent = rules.mode === 'standard'
+    ? '4–8 players each write 3–5 completely true stories about the theme.'
+    : couples
+      ? `${rules.playerCount} teams, with exactly two players per team. Each team submits ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`
+      : `${rules.playerCount} players each submit ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`;
+  $('rules-rounds').textContent = rules.mode === 'standard'
+    ? '10 stories are chosen at random. Guess who wrote each one. Every player votes, including the author, who casts a bluff vote. Nobody can vote for themselves.'
+    : `${rules.storyCount} stories are chosen at random. Guess which ${unit} wrote each one. Each ${unit} votes once; an author team casts one bluff vote. Nobody can vote for their own ${unit}.`;
+  $('rules-scoring').textContent = `A correct guess earns 2 points. The author${couples ? ' team' : ''} earns 1 point for each other ${unit} fooled by the story. Bluff votes keep the round moving but do not affect the score.`;
+  $('rules-double-points').textContent = `${doublePointsText} After each reveal, let the author tell the full story before the host continues.`;
+}
+
+function updateHostStartButton() {
+  const button = $('start-game');
+
+  if (!button || !state) return;
+
+  const expected = config.mode === 'standard'
+    ? state.players.length >= 4 && state.players.length <= 8
+    : state.players.length === Number(config.playerCount);
+  const teamsReady = !config.couples ||
+    state.players.every(player => player.memberNames.length === 2);
+  const storyCountFits = config.mode !== 'custom' ||
+    Number(config.storyCount) <= Number(config.playerCount) * Number(config.minStories);
+  const themeReady = config.mode !== 'custom' || config.custom.trim().length > 0;
+
+  button.disabled =
+    !expected ||
+    !teamsReady ||
+    !storyCountFits ||
+    !themeReady ||
+    state.participants.some(player => !player.connected);
 }
 
 function wire() {
@@ -866,17 +1166,33 @@ function wire() {
   if ($('start-form')) {
     $('custom').value = config.custom;
 
+    document.querySelectorAll('[data-mode]').forEach(button => {
+      button.onclick = () => {
+        config.mode = button.dataset.mode;
+        if (config.mode === 'custom' && config.custom === '') {
+          $('custom').setAttribute('required', '');
+        }
+        renderKey = null;
+        render();
+        action('configure', configData());
+      };
+    });
+
     const toggle = $('theme-toggle');
     const menu = $('theme-menu');
-    const themeOptions = [...menu.querySelectorAll('[data-theme]')];
+    const themeOptions = menu
+      ? [...menu.querySelectorAll('[data-theme]')]
+      : [];
 
     const closeThemeMenu = restoreFocus => {
+      if (!menu || !toggle) return;
       menu.hidden = true;
       toggle.setAttribute('aria-expanded', 'false');
       if (restoreFocus) toggle.focus();
     };
 
     const openThemeMenu = focusSelected => {
+      if (!menu || !toggle) return;
       menu.hidden = false;
       toggle.setAttribute('aria-expanded', 'true');
 
@@ -885,17 +1201,19 @@ function wire() {
       }
     };
 
-    toggle.onclick = () => {
-      if (menu.hidden) openThemeMenu(false);
-      else closeThemeMenu(false);
-    };
+    if (toggle && menu) {
+      toggle.onclick = () => {
+        if (menu.hidden) openThemeMenu(false);
+        else closeThemeMenu(false);
+      };
 
-    toggle.onkeydown = event => {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        openThemeMenu(true);
-      }
-    };
+      toggle.onkeydown = event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          openThemeMenu(true);
+        }
+      };
+    }
 
     themeOptions.forEach((option, index) => {
       option.onclick = () => {
@@ -909,6 +1227,7 @@ function wire() {
 
         closeThemeMenu(false);
         toggle.focus();
+        action('configure', configData());
       };
 
       option.onkeydown = event => {
@@ -927,7 +1246,7 @@ function wire() {
     });
 
     document.onclick = event => {
-      if (!event.target.closest('.theme-picker')) {
+      if (menu && !event.target.closest('.theme-picker')) {
         closeThemeMenu(false);
       }
     };
@@ -936,29 +1255,79 @@ function wire() {
       config.custom = $('custom').value;
     };
 
+    $('custom').onchange = () => action('configure', configData());
+
+    const playerCount = $('player-count');
+    const storyCount = $('story-count');
+    const storiesPerPlayer = $('stories-per-player');
+    const doublePoints = $('double-points');
+    const couplesMode = $('couples-mode');
+
+    if (playerCount) {
+      const updateCustomConfig = () => {
+        if (playerCount) config.playerCount = Number(playerCount.value);
+        if (storyCount) config.storyCount = Number(storyCount.value);
+        if (storiesPerPlayer) config.minStories = Number(storiesPerPlayer.value);
+        if (doublePoints) config.doublePoints = doublePoints.value;
+        if (couplesMode) config.couples = couplesMode.value === 'on';
+        action('configure', configData());
+        updateProgress();
+      };
+
+      [playerCount, storyCount, storiesPerPlayer, doublePoints, couplesMode]
+        .filter(Boolean)
+        .forEach(select => {
+          select.onchange = () => {
+            if (select === couplesMode) {
+              config.couples = couplesMode.value === 'on';
+              const minimumCount = config.couples ? 2 : 3;
+              const maximumCount = config.couples ? 10 : 15;
+              config.playerCount = Math.max(
+                minimumCount,
+                Math.min(maximumCount, Number(config.playerCount) || 4)
+              );
+              renderKey = null;
+              render();
+              action('configure', configData());
+              return;
+            }
+
+            updateCustomConfig();
+          };
+        });
+    }
+
     $('start-form').onsubmit = event => {
       event.preventDefault();
 
-      action('start', config);
+      action('start', configData());
+    };
+  }
+
+  if ($('team-form')) {
+    $('team-form').onsubmit = event => {
+      event.preventDefault();
+      action('team', { teamName: $('team-name').value });
     };
   }
 
   if ($('stories-form')) {
     const draft = read(draftKey()) || [];
+    const storyInputs = [...document.querySelectorAll('[data-story-input]')];
 
-    for (let index = 0; index < 5; index++) {
-      $('story-' + index).value = draft[index] || '';
-    }
+    storyInputs.forEach((input, index) => {
+      input.value = draft[index] || '';
+    });
 
     const values = () =>
-      Array.from(
-        { length: 5 },
-        (_, index) => $('story-' + index).value
-      );
+      storyInputs.map(input => input.value);
 
     $('stories-form').oninput = () => {
       save(draftKey(), values());
+      updateStoryPrivacyWarning();
     };
+
+    updateStoryPrivacyWarning();
 
     $('stories-form').onsubmit = event => {
       event.preventDefault();
@@ -978,9 +1347,20 @@ function wire() {
     };
   }
 
+  if ($('double-points-sound')) {
+    $('double-points-sound').onclick = () => playSound(sounds.double);
+  }
+
   if ($('next')) {
     $('next').onclick = () => {
-      playNextStoryCue(state.round.number === 5);
+      const nextNumber = state.round.number + 1;
+      const rules = state.rules;
+      const startsDoublePoints = rules.doublePoints === 'half'
+        ? nextNumber > Math.floor(state.round.total / 2)
+        : rules.doublePoints === 'last'
+          ? nextNumber === state.round.total
+          : false;
+      playNextStoryCue(startsDoublePoints);
 
       action('next', {
         roundId: state.round.id
@@ -1086,6 +1466,8 @@ function wire() {
 }
 
 function updateProgress() {
+  updateHostStartButton();
+
   if (state?.round) {
     const round = state.round;
     if ($('progress')) {

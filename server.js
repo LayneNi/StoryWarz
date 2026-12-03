@@ -21,13 +21,39 @@ const AVATAR_COLORS = [
   '#d5a0ff',
   '#ffa66e',
   '#f2a4ca',
-  '#a9d975'
+  '#a9d975',
+  '#70d4c2',
+  '#f08cce',
+  '#b5c5ff',
+  '#ff9f43',
+  '#9bd7ff',
+  '#d6e36a',
+  '#c48cff',
+  '#f5a78b',
+  '#65d9a1',
+  '#f0d26c',
+  '#8fa4ed',
+  '#e88e91'
+];
+const TEAM_COLORS = [
+  '#62b6ff',
+  '#55dc91',
+  '#f4d35e',
+  '#ff9f43',
+  '#c792ff',
+  '#ff77a8',
+  '#4fd1c5',
+  '#e87567',
+  '#a6d86e',
+  '#8fa4ed'
 ];
 const port = Number(process.env.PORT) || 3000;
 const STORY_ROUNDS = 10;
 const DOUBLE_POINTS_START = STORY_ROUNDS / 2;
 const MIN_PLAYERS = 4;
 const MIN_STORIES = 3;
+const MAX_STORIES = 5;
+const CUSTOM_STORY_RANGES = [[3, 5], [4, 6], [5, 7], [6, 8]];
 
 const THEMES = [
   ['Summer', 'Beach trips, heatwaves, summer jobs, or outdoor adventures.'],
@@ -87,7 +113,168 @@ function current(room) {
 }
 
 function multiplier(room) {
-  return room.index >= DOUBLE_POINTS_START ? 2 : 1;
+  const { doublePoints } = room.rules;
+
+  if (doublePoints === 'none') return 1;
+  if (doublePoints === 'last') {
+    return room.index === room.deck.length - 1 ? 2 : 1;
+  }
+
+  const midpoint = room.rules.mode === 'standard'
+    ? DOUBLE_POINTS_START
+    : Math.floor(room.deck.length / 2);
+
+  return room.index >= midpoint ? 2 : 1;
+}
+
+function competitors(room) {
+  const grouped = new Map();
+
+  for (const person of room.players) {
+    const id = room.rules.couples ? person.teamId : person.id;
+
+    if (!id) continue;
+
+    if (!grouped.has(id)) {
+      grouped.set(id, {
+        id,
+        name: room.rules.couples ? person.teamName : person.name,
+        members: [],
+        stories: [],
+        score: 0
+      });
+    }
+
+    const group = grouped.get(id);
+    group.members.push(person);
+    group.stories.push(...person.stories);
+  }
+
+  return [...grouped.values()].map(group => ({
+    ...group,
+    connected: group.members.every(person => Boolean(person.socket)),
+    memberNames: group.members.map(person => person.name),
+    score: Math.max(...group.members.map(person => person.score)),
+    teamColor: room.rules.couples
+      ? group.members[0]?.teamColor || null
+      : group.members[0]?.avatarColor || null,
+    avatarColor: room.rules.couples
+      ? group.members[0]?.teamColor || group.members[0]?.avatarColor
+      : group.members[0]?.avatarColor
+  }));
+}
+
+function configuredCapacity(room) {
+  if (room.rules.mode === 'standard') return 8;
+  return room.rules.playerCount * (room.rules.couples ? 2 : 1);
+}
+
+function configuredCompetitorCount(room) {
+  return room.rules.mode === 'standard'
+    ? null
+    : room.rules.playerCount;
+}
+
+function normalizeRules(data) {
+  const mode = data.mode === 'custom' ? 'custom' : 'standard';
+
+  if (mode === 'standard') {
+    return {
+      mode,
+      playerCount: null,
+      storyCount: STORY_ROUNDS,
+      minStories: MIN_STORIES,
+      maxStories: MAX_STORIES,
+      doublePoints: 'half',
+      couples: false
+    };
+  }
+
+  const couples = data.couples === true;
+  const playerCount = Number(data.playerCount);
+  const storyCount = Number(data.storyCount);
+  const minStories = Number(data.minStories);
+  const range = CUSTOM_STORY_RANGES.find(
+    ([minimum]) => minimum === minStories
+  );
+  const doublePoints = ['none', 'half', 'last'].includes(data.doublePoints)
+    ? data.doublePoints
+    : null;
+  const maxPlayers = couples ? 10 : 15;
+  const minPlayers = couples ? 2 : 3;
+
+  if (
+    !Number.isInteger(playerCount) ||
+    playerCount < minPlayers ||
+    playerCount > maxPlayers
+  ) {
+    fail(`Choose ${minPlayers}–${maxPlayers} ${couples ? 'teams' : 'players'}.`);
+  }
+
+  if (!range) {
+    fail('Choose a valid stories-per-player range.');
+  }
+
+  if (!Number.isInteger(storyCount) || storyCount < 1 || storyCount > 30) {
+    fail('Choose a story game count from 1–30.');
+  }
+
+  if (storyCount > playerCount * minStories) {
+    fail(
+      `The story count cannot exceed ${playerCount * minStories} with ${playerCount} players and at least ${minStories} stories each.`
+    );
+  }
+
+  if (!doublePoints) {
+    fail('Choose a valid double-points option.');
+  }
+
+  return {
+    mode,
+    playerCount,
+    storyCount,
+    minStories,
+    maxStories: range[1],
+    doublePoints,
+    couples
+  };
+}
+
+function applyRules(room, data) {
+  const rules = normalizeRules(data);
+  const customTheme = typeof data.custom === 'string'
+    ? data.custom.trim()
+    : '';
+
+  if (
+    rules.mode === 'custom' &&
+    room.players.length > rules.playerCount * (rules.couples ? 2 : 1)
+  ) {
+    fail('There are already more players connected than this game allows.');
+  }
+
+  const wasCouples = room.rules.couples;
+  room.rules = rules;
+
+  if (wasCouples !== rules.couples) {
+    for (const person of room.players) {
+      person.teamId = rules.couples ? null : person.id;
+      person.teamName = rules.couples ? '' : person.name;
+      person.teamColor = null;
+    }
+  }
+
+  room.theme = room.rules.mode === 'custom'
+    ? [
+        customTheme || 'Custom theme',
+        `Share completely true stories about ${customTheme || 'this theme'}.`
+      ]
+    : customTheme
+      ? [
+          customTheme,
+          `Share completely true stories about ${customTheme}.`
+        ]
+      : THEMES[Number(data.theme)] || THEMES[0];
 }
 
 function active(socket) {
@@ -147,6 +334,15 @@ function phoneOrigin() {
 function view(room, person) {
   const story = current(room);
   const revealing = room.phase === 'reveal';
+  const groups = competitors(room);
+  const groupsById = new Map(groups.map(group => [group.id, group]));
+  const personTeamId = person
+    ? room.rules.couples ? person.teamId : person.id
+    : null;
+  const myGroup = personTeamId
+    ? groups.find(group => group.id === personTeamId)
+    : null;
+  const rules = { ...room.rules };
 
   return {
     code: room.code,
@@ -156,23 +352,46 @@ function view(room, person) {
     phoneOrigin: phoneOrigin(),
     themes: THEMES,
     theme: room.theme,
+    rules,
 
-    players: room.players.map(p => ({
+    players: groups.map(group => ({
+      id: group.id,
+      name: group.name,
+      memberNames: group.memberNames,
+      avatarColor: group.avatarColor,
+      teamColor: group.teamColor,
+      score: group.score,
+      connected: group.connected,
+      storyCount: group.stories.length,
+      ready: group.stories.length >= room.rules.minStories,
+      voted: Object.hasOwn(room.votes, group.id)
+    })),
+
+    participants: room.players.map(p => ({
       id: p.id,
       name: p.name,
-      avatarColor: p.avatarColor,
-      score: p.score,
+      avatarColor: room.rules.couples
+        ? p.teamColor || p.avatarColor
+        : p.avatarColor,
       connected: Boolean(p.socket),
+      teamName: p.teamName,
+      teamColor: p.teamColor || p.avatarColor,
       storyCount: p.stories.length,
-      ready: p.stories.length >= MIN_STORIES,
-      voted: Object.hasOwn(room.votes, p.id)
+      ready: Boolean(groupsById.get(room.rules.couples ? p.teamId : p.id)
+        ?.stories.length >= room.rules.minStories)
     })),
 
     me: person
       ? {
           id: person.id,
-          ready: person.stories.length >= MIN_STORIES,
-          voted: Object.hasOwn(room.votes, person.id),
+          competitorId: personTeamId,
+          needsTeam: room.rules.couples && !person.teamId,
+          ready: Boolean(myGroup?.stories.length >= room.rules.minStories),
+          voted: Boolean(personTeamId && Object.hasOwn(room.votes, personTeamId)),
+          submitted: person.stories.length > 0,
+          teamStories: room.rules.couples
+            ? myGroup?.stories || []
+            : [],
         }
       : null,
 
@@ -184,8 +403,26 @@ function view(room, person) {
           text: story.text,
           multiplier: multiplier(room),
           voteCount: Object.keys(room.votes).length,
-          requiredVotes: room.players.length,
+          requiredVotes: groups.length,
           revealCountdown: room.revealCountdown,
+
+          ...(!person && room.phase === 'guessing'
+            ? {
+                votes: Object.entries(room.votes).map(([voterId, vote]) => {
+                  const voter = room.players.find(candidate => candidate.id === vote.voterId);
+                  const voterGroup = groups.find(group => group.id === voterId);
+                  const target = groups.find(group => group.id === vote.authorId);
+
+                  return {
+                    voterName: voter?.name || 'Unknown player',
+                    voterTeam: voterGroup?.name || '',
+                    voterColor: voterGroup?.teamColor || null,
+                    targetName: target?.name || 'Unknown player',
+                    targetColor: target?.teamColor || null
+                  };
+                })
+              }
+            : {}),
 
           ...(revealing
             ? {
@@ -219,18 +456,19 @@ function reveal(room) {
   room.revealCountdown = null;
 
   const story = current(room);
-  const author = room.players.find(p => p.id === story.authorId);
+  const candidates = competitors(room);
+  const author = candidates.find(candidate => candidate.id === story.authorId);
 
   room.results = [];
 
   let fooled = 0;
 
-  for (const p of room.players) {
-    const guess = room.votes[p.id];
+  for (const candidate of candidates) {
+    const guess = room.votes[candidate.id]?.authorId;
 
-    if (p.id === author.id) {
+    if (candidate.id === author.id) {
       room.results.push({
-        playerId: p.id,
+        playerId: candidate.id,
         author: true,
         guess: guess || null,
         fooled: 0,
@@ -246,10 +484,10 @@ function reveal(room) {
       fooled++;
     }
 
-    p.score += points;
+    for (const member of candidate.members) member.score += points;
 
     room.results.push({
-      playerId: p.id,
+      playerId: candidate.id,
       guess: guess || null,
       points
     });
@@ -257,7 +495,7 @@ function reveal(room) {
 
   const points = fooled * multiplier(room);
 
-  author.score += points;
+  for (const member of author.members) member.score += points;
 
   const authorResult = room.results.find(result => result.author);
   authorResult.fooled = fooled;
@@ -325,6 +563,10 @@ function resetToLobby(room) {
   room.players.forEach(p => {
     p.score = 0;
     p.stories = [];
+    if (!room.rules.couples) {
+      p.teamId = p.id;
+      p.teamName = p.name;
+    }
   });
 }
 
@@ -398,6 +640,15 @@ io.on('connection', socket => {
       players: [],
       phase: 'lobby',
       theme: THEMES[0],
+      rules: {
+        mode: 'standard',
+        playerCount: null,
+        storyCount: STORY_ROUNDS,
+        minStories: MIN_STORIES,
+        maxStories: MAX_STORIES,
+        doublePoints: 'half',
+        couples: false
+      },
       deck: [],
       storyArchive: [],
       index: -1,
@@ -465,8 +716,8 @@ io.on('connection', socket => {
       fail('This game has started. Join the next game.');
     }
 
-    if (room.players.length >= 8) {
-      fail('Room is full (8 players).');
+    if (room.players.length >= configuredCapacity(room)) {
+      fail(`Room is full (${configuredCapacity(room)} players).`);
     }
 
     const name =
@@ -497,6 +748,9 @@ io.on('connection', socket => {
         randomInt(availableAvatarColors.length)
       ],
       stories: [],
+      teamId: null,
+      teamName: room.rules.couples ? '' : name,
+      teamColor: null,
       socket: null
     };
 
@@ -513,6 +767,79 @@ io.on('connection', socket => {
     };
   });
 
+  on('configure', data => {
+    const room = host(socket);
+
+    if (room.phase !== 'lobby') {
+      fail('Game rules can only be changed in the lobby.');
+    }
+
+    applyRules(room, data);
+    broadcast(room);
+
+    return {};
+  });
+
+  on('team', data => {
+    const [room, person] = player(socket);
+
+    if (
+      room.phase !== 'lobby' ||
+      room.rules.mode !== 'custom' ||
+      !room.rules.couples
+    ) {
+      fail('Teams are only available for Custom Game couples mode.');
+    }
+
+    const teamName = typeof data.teamName === 'string'
+      ? data.teamName.trim()
+      : '';
+
+    if (!teamName || teamName.length > 20) {
+      fail('Enter a team name with 1–20 characters.');
+    }
+
+    if (person.teamName.toLowerCase() === teamName.toLowerCase()) {
+      return {};
+    }
+
+    const teamMembers = room.players.filter(
+      candidate => candidate.teamName.toLowerCase() === teamName.toLowerCase()
+    );
+
+    if (teamMembers.length >= 2) {
+      fail('That team already has two players.');
+    }
+
+    if (person.teamId) {
+      const currentTeam = room.players.filter(
+        candidate => candidate.teamId === person.teamId
+      );
+      currentTeam.forEach(candidate => {
+        if (candidate.id === person.id) {
+          candidate.teamId = null;
+          candidate.teamName = '';
+        }
+      });
+    }
+
+    const existing = teamMembers[0];
+    person.teamId = existing?.teamId || randomUUID();
+    person.teamName = existing?.teamName || teamName;
+    const usedTeamColors = new Set(
+      room.players
+        .filter(candidate => candidate.teamId && candidate.teamName.toLowerCase() !== teamName.toLowerCase())
+        .map(candidate => candidate.teamColor)
+    );
+    person.teamColor = existing?.teamColor ||
+      TEAM_COLORS.find(color => !usedTeamColors.has(color)) ||
+      TEAM_COLORS[room.players.length % TEAM_COLORS.length];
+
+    broadcast(room);
+
+    return {};
+  });
+
   on('start', data => {
     const room = host(socket);
 
@@ -520,23 +847,35 @@ io.on('connection', socket => {
       fail('Game already started.');
     }
 
-    if (
-      room.players.length < MIN_PLAYERS ||
-      room.players.some(p => !p.socket)
-    ) {
-      fail('Need 4–8 connected players.');
+    if (data.mode === 'custom' && !String(data.custom || '').trim()) {
+      fail('Enter a custom theme idea.');
     }
 
-    const custom =
-      typeof data.custom === 'string' ? data.custom.trim() : '';
+    applyRules(room, data);
 
-    if (custom.length > 80) {
+    const groups = competitors(room);
+    const expectedCount = configuredCompetitorCount(room);
+    const validCount = room.rules.mode === 'standard'
+      ? groups.length >= MIN_PLAYERS && groups.length <= 8
+      : groups.length === expectedCount;
+
+    if (!validCount || room.players.some(p => !p.socket)) {
+      fail(room.rules.mode === 'standard'
+        ? 'Need 4–8 connected players.'
+        : `Need exactly ${expectedCount} connected ${room.rules.couples ? 'teams' : 'players'}.`);
+    }
+
+    if (room.rules.couples && groups.some(group => group.members.length !== 2)) {
+      fail('Every team needs exactly two players.');
+    }
+
+    if (groups.some(group => !group.connected)) {
+      fail('All players must be connected before the game starts.');
+    }
+
+    if (room.theme[0].length > 80) {
       fail('Custom theme must be 80 characters or fewer.');
     }
-
-    room.theme = custom
-      ? [custom, `Share completely true stories about ${custom}.`]
-      : THEMES[Number(data.theme)] || THEMES[0];
 
     room.phase = 'writing';
 
@@ -569,15 +908,19 @@ io.on('connection', socket => {
 
   on('stories', data => {
     const [room, p] = player(socket);
+    const competitorId = room.rules.couples ? p.teamId : p.id;
 
-    if (room.phase !== 'writing' || p.stories.length) {
+    if (room.phase !== 'writing' || p.stories.length || !competitorId) {
       fail('Stories are already locked.');
     }
 
+    const minimumSubmission = room.rules.couples ? 1 : room.rules.minStories;
+    const maxForPlayer = room.rules.maxStories;
+
     if (
       !Array.isArray(data.stories) ||
-      data.stories.length < MIN_STORIES ||
-      data.stories.length > 5 ||
+      data.stories.length < minimumSubmission ||
+      data.stories.length > maxForPlayer ||
       data.stories.some(
         s =>
           typeof s !== 'string' ||
@@ -585,7 +928,22 @@ io.on('connection', socket => {
           s.trim().length > 500
       )
     ) {
-      fail('Submit 3–5 stories, each 1–500 characters.');
+      fail(`Submit ${minimumSubmission}–${maxForPlayer} stories, each 1–500 characters.`);
+    }
+
+    const alreadyInPool = competitors(room)
+      .find(group => group.id === competitorId)?.stories.length || 0;
+
+    if (alreadyInPool + data.stories.length > room.rules.maxStories) {
+      fail(`Your team's shared pool can contain at most ${room.rules.maxStories} stories.`);
+    }
+
+    if (
+      room.rules.couples &&
+      alreadyInPool < room.rules.minStories &&
+      alreadyInPool + data.stories.length < room.rules.minStories
+    ) {
+      fail(`Your team needs at least ${room.rules.minStories} stories in its shared pool.`);
     }
 
     p.stories = data.stories.map(s => s.trim());
@@ -597,19 +955,23 @@ io.on('connection', socket => {
 
   on('begin', () => {
     const room = host(socket);
+    const groups = competitors(room);
 
     if (
       room.phase !== 'writing' ||
-      !room.players.every(p => p.stories.length)
+      groups.some(group => (
+        group.stories.length < room.rules.minStories ||
+        group.stories.length > room.rules.maxStories
+      ))
     ) {
-      fail('Wait for every player to submit.');
+      fail('Wait for every player or team to submit its required stories.');
     }
 
-    const deck = room.players.flatMap(p =>
-      p.stories.map(text => ({
+    const deck = groups.flatMap(group =>
+      group.stories.map(text => ({
         id: randomUUID(),
         text,
-        authorId: p.id
+        authorId: group.id
       }))
     );
 
@@ -618,7 +980,7 @@ io.on('connection', socket => {
       [deck[i], deck[j]] = [deck[j], deck[i]];
     }
 
-    room.deck = deck.slice(0, STORY_ROUNDS);
+    room.deck = deck.slice(0, room.rules.storyCount);
     const played = new Set(room.deck.map(story => story.id));
     room.storyArchive = deck.map(({ id, text, authorId }) => ({
       text,
@@ -633,34 +995,39 @@ io.on('connection', socket => {
 
   on('vote', data => {
     const [room, p] = player(socket);
+    const voterId = room.rules.couples ? p.teamId : p.id;
 
     if (
       room.phase !== 'guessing' ||
-      data.roundId !== room.roundId
+      data.roundId !== room.roundId ||
+      !voterId
     ) {
       fail('That story has ended.');
     }
 
-    if (Object.hasOwn(room.votes, p.id)) {
+    if (Object.hasOwn(room.votes, voterId)) {
       fail('Your vote is already locked.');
     }
 
     if (
-      !room.players.some(
+      !competitors(room).some(
         candidate => candidate.id === data.authorId
       )
     ) {
       fail('Invalid player.');
     }
 
-    if (data.authorId === p.id) {
+    if (data.authorId === voterId) {
       fail('You cannot vote for yourself.');
     }
 
-    room.votes[p.id] = data.authorId;
+    room.votes[voterId] = {
+      authorId: data.authorId,
+      voterId: p.id
+    };
 
     if (
-      Object.keys(room.votes).length === room.players.length
+      Object.keys(room.votes).length === competitors(room).length
     ) {
       startRevealCountdown(room);
     } else {

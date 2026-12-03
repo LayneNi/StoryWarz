@@ -54,6 +54,7 @@ const MIN_PLAYERS = 3;
 const MIN_STORIES = 3;
 const MAX_STORIES = 5;
 const CUSTOM_STORY_RANGES = [[3, 5], [4, 6], [5, 7], [6, 8]];
+const REVEAL_VOTE_PAUSE_MS = 3000;
 
 const THEMES = [
   ['Summer', 'Beach trips, heatwaves, summer jobs, or outdoor adventures.'],
@@ -207,6 +208,10 @@ function configuredCompetitorCount(room) {
     : room.rules.playerCount;
 }
 
+function standardMinimumStories(playerCount) {
+  return playerCount === MIN_PLAYERS ? MIN_STORIES + 1 : MIN_STORIES;
+}
+
 function normalizeRules(data) {
   const mode = data.mode === 'custom' ? 'custom' : 'standard';
 
@@ -233,7 +238,7 @@ function normalizeRules(data) {
     ? data.doublePoints
     : null;
   const maxPlayers = couples ? 10 : 15;
-  const minPlayers = couples ? 2 : 3;
+  const minPlayers = MIN_PLAYERS;
 
   if (
     !Number.isInteger(playerCount) ||
@@ -375,6 +380,9 @@ function view(room, person) {
     ? groups.find(group => group.id === personTeamId)
     : null;
   const rules = { ...room.rules };
+  if (rules.mode === 'standard' && room.phase === 'lobby') {
+    rules.minStories = standardMinimumStories(groups.length);
+  }
 
   return {
     code: room.code,
@@ -385,6 +393,15 @@ function view(room, person) {
     themes: THEMES,
     theme: room.theme,
     rules,
+    teams: room.rules.couples && room.phase === 'lobby'
+      ? groups.map(group => ({
+          id: group.id,
+          name: group.name,
+          memberNames: group.memberNames,
+          teamColor: group.teamColor,
+          connected: group.connected
+        }))
+      : [],
 
     players: groups.map(group => ({
       id: group.id,
@@ -438,7 +455,11 @@ function view(room, person) {
           requiredVotes: groups.length,
           revealCountdown: room.revealCountdown,
 
-          ...(!person && room.phase === 'guessing'
+          ...(room.phase === 'guessing' &&
+            (!person || (
+              Object.keys(room.votes).length === groups.length &&
+              room.revealCountdown === null
+            ))
             ? {
                 votes: Object.entries(room.votes).map(([voterId, vote]) => {
                   const voter = room.players.find(candidate => candidate.id === vote.voterId);
@@ -485,8 +506,7 @@ function broadcast(room) {
 function reveal(room) {
   if (room.phase !== 'guessing') return;
 
-  if (room.revealTimer) clearInterval(room.revealTimer);
-  room.revealTimer = null;
+  clearRevealTimers(room);
   room.revealCountdown = null;
 
   const story = current(room);
@@ -541,6 +561,7 @@ function reveal(room) {
 }
 
 function nextStory(room) {
+  clearRevealTimers(room);
   room.index++;
   room.votes = {};
   room.revealCountdown = null;
@@ -556,32 +577,45 @@ function nextStory(room) {
 }
 
 function startRevealCountdown(room) {
-  room.revealCountdown = 5;
+  room.revealCountdown = null;
   broadcast(room);
 
-  room.revealTimer = setInterval(() => {
-    if (room.phase !== 'guessing') {
-      clearInterval(room.revealTimer);
-      room.revealTimer = null;
-      return;
-    }
+  room.revealDelayTimer = setTimeout(() => {
+    room.revealDelayTimer = null;
 
-    room.revealCountdown--;
+    if (room.phase !== 'guessing') return;
 
-    if (room.revealCountdown <= 0) {
-      clearInterval(room.revealTimer);
-      room.revealTimer = null;
-      reveal(room);
-    } else {
-      broadcast(room);
-    }
-  }, 1000);
+    room.revealCountdown = 5;
+    broadcast(room);
+
+    room.revealTimer = setInterval(() => {
+      if (room.phase !== 'guessing') {
+        clearRevealTimers(room);
+        return;
+      }
+
+      room.revealCountdown--;
+
+      if (room.revealCountdown <= 0) {
+        clearRevealTimers(room);
+        reveal(room);
+      } else {
+        broadcast(room);
+      }
+    }, 1000);
+  }, REVEAL_VOTE_PAUSE_MS);
+}
+
+function clearRevealTimers(room) {
+  if (room.revealDelayTimer) clearTimeout(room.revealDelayTimer);
+  if (room.revealTimer) clearInterval(room.revealTimer);
+
+  room.revealDelayTimer = null;
+  room.revealTimer = null;
 }
 
 function resetToLobby(room) {
-  if (room.revealTimer) clearInterval(room.revealTimer);
-
-  room.revealTimer = null;
+  clearRevealTimers(room);
   room.revealCountdown = null;
   room.phase = 'lobby';
   room.gameId = randomUUID();
@@ -688,6 +722,7 @@ io.on('connection', socket => {
       index: -1,
       votes: {},
       revealCountdown: null,
+      revealDelayTimer: null,
       revealTimer: null,
       touched: Date.now(),
       gameId: randomUUID()
@@ -825,6 +860,47 @@ io.on('connection', socket => {
       fail('Teams are only available for Custom Game couples mode.');
     }
 
+    const groups = competitors(room);
+    const currentTeam = groups.find(group => group.id === person.teamId);
+    const teamAction = typeof data.action === 'string'
+      ? data.action
+      : 'join-or-create';
+    const leaveCurrentTeam = () => {
+      person.teamId = null;
+      person.teamName = '';
+      person.teamColor = null;
+    };
+    const joinTeam = team => {
+      if (!team) fail('That team is no longer available.');
+      if (team.id === person.teamId) return;
+      if (team.members.length >= 2) {
+        fail('That team already has two players.');
+      }
+
+      leaveCurrentTeam();
+      person.teamId = team.id;
+      person.teamName = team.name;
+      person.teamColor = team.teamColor;
+    };
+
+    if (teamAction === 'leave') {
+      if (person.teamId) {
+        leaveCurrentTeam();
+        broadcast(room);
+      }
+      return {};
+    }
+
+    if (teamAction === 'join') {
+      joinTeam(groups.find(group => group.id === data.teamId));
+      broadcast(room);
+      return {};
+    }
+
+    if (!['create', 'join-or-create'].includes(teamAction)) {
+      fail('Choose to create, join, or leave a team.');
+    }
+
     const teamName = typeof data.teamName === 'string'
       ? data.teamName.trim()
       : '';
@@ -833,41 +909,40 @@ io.on('connection', socket => {
       fail('Enter a team name with 1–20 characters.');
     }
 
-    if (person.teamName.toLowerCase() === teamName.toLowerCase()) {
+    const existing = groups.find(
+      team => team.name.toLowerCase() === teamName.toLowerCase()
+    );
+
+    if (teamAction === 'join-or-create' && existing) {
+      joinTeam(existing);
+      broadcast(room);
       return {};
     }
 
-    const teamMembers = room.players.filter(
-      candidate => candidate.teamName.toLowerCase() === teamName.toLowerCase()
-    );
-
-    if (teamMembers.length >= 2) {
-      fail('That team already has two players.');
+    if (existing) {
+      fail('That team name is already in use.');
     }
 
-    if (person.teamId) {
-      const currentTeam = room.players.filter(
-        candidate => candidate.teamId === person.teamId
-      );
-      currentTeam.forEach(candidate => {
-        if (candidate.id === person.id) {
-          candidate.teamId = null;
-          candidate.teamName = '';
-        }
-      });
+    const teamsAfterLeaving = groups.length -
+      (currentTeam?.members.length === 1 ? 1 : 0);
+
+    if (teamsAfterLeaving >= room.rules.playerCount) {
+      fail('All team slots are in use. Join an existing team with an open spot or wait for a slot to open.');
     }
 
-    const existing = teamMembers[0];
-    person.teamId = existing?.teamId || randomUUID();
-    person.teamName = existing?.teamName || teamName;
+    leaveCurrentTeam();
     const usedTeamColors = new Set(
-      room.players
-        .filter(candidate => candidate.teamId && candidate.teamName.toLowerCase() !== teamName.toLowerCase())
-        .map(candidate => candidate.teamColor)
+      competitors(room).map(team => team.teamColor)
     );
-    person.teamColor = existing?.teamColor ||
-      TEAM_COLORS.find(color => !usedTeamColors.has(color)) ||
-      TEAM_COLORS[room.players.length % TEAM_COLORS.length];
+    const teamColor = TEAM_COLORS.find(color => !usedTeamColors.has(color));
+
+    if (!teamColor) {
+      fail('No team colors are available.');
+    }
+
+    person.teamId = randomUUID();
+    person.teamName = teamName;
+    person.teamColor = teamColor;
 
     broadcast(room);
 
@@ -905,6 +980,10 @@ io.on('connection', socket => {
 
     if (groups.some(group => !group.connected)) {
       fail('All players must be connected before the game starts.');
+    }
+
+    if (room.rules.mode === 'standard') {
+      room.rules.minStories = standardMinimumStories(groups.length);
     }
 
     if (room.theme[0].length > 80) {
@@ -1102,7 +1181,7 @@ io.on('connection', socket => {
   on('end', () => {
     const room = host(socket);
 
-    if (room.revealTimer) clearInterval(room.revealTimer);
+    clearRevealTimers(room);
 
     const code = room.code;
     const socketIds = [room.hostSocket, ...room.players.map(p => p.socket)]
@@ -1171,7 +1250,7 @@ setInterval(() => {
       Date.now() - room.touched > 43200000;
 
     if (hostExpired || roomExpired) {
-      if (room.revealTimer) clearInterval(room.revealTimer);
+      clearRevealTimers(room);
 
       const ids = [
         room.hostSocket,

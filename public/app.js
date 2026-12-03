@@ -565,6 +565,59 @@ function roster() {
   return '<div id="roster" class="grid"></div>';
 }
 
+function teamSelection() {
+  const teams = state.teams || [];
+  const myTeam = teams.find(team => team.id === state.me.competitorId);
+  const teamCountAfterLeaving = teams.length -
+    (myTeam?.memberNames.length === 1 ? 1 : 0);
+  const canCreateTeam = teamCountAfterLeaving < state.rules.playerCount;
+
+  const teamOptions = teams.length
+    ? teams.map(team => {
+        const isMyTeam = team.id === state.me.competitorId;
+        const isFull = team.memberNames.length >= 2;
+        const members = team.memberNames.map(escapeHTML).join(' & ');
+
+        return `
+          <article class="team-option" style="${teamColorStyle(team)}">
+            <div class="team-option-details">
+              <strong class="team-label">${escapeHTML(team.name)}</strong>
+              <span>${members} · ${team.memberNames.length}/2 players</span>
+            </div>
+            ${isMyTeam
+              ? '<button type="button" data-team-action="leave">Leave team</button>'
+              : isFull
+                ? '<span class="team-full">Full</span>'
+                : `<button type="button" data-team-action="join" data-team-id="${escapeHTML(team.id)}">Join team</button>`}
+          </article>
+        `;
+      }).join('')
+    : '<p class="team-empty">No teams have been created yet.</p>';
+
+  return `
+    <section class="team-picker" aria-labelledby="team-picker-heading">
+      <h2 id="team-picker-heading">Choose your team</h2>
+      <p class="muted">
+        Create up to ${state.rules.playerCount} teams, or join a team with an open spot.
+        You can switch or leave teams until the host starts the game.
+      </p>
+      <p class="team-count">${teams.length}/${state.rules.playerCount} teams created</p>
+      <div class="team-options">${teamOptions}</div>
+      ${canCreateTeam
+        ? `
+          <form id="team-create-form">
+            <label for="team-name">Create a new team</label>
+            <div class="team-create-controls">
+              <input id="team-name" maxlength="20" required placeholder="Team name">
+              <button type="submit">Create team</button>
+            </div>
+          </form>
+        `
+        : '<p class="team-limit">All configured team slots are in use. Join an existing team with an open spot or wait for a slot to open.</p>'}
+    </section>
+  `;
+}
+
 function leaderboard(finalScore = false) {
   return [...state.players]
     .sort((a, b) => b.score - a.score)
@@ -619,7 +672,7 @@ function scorePanel(finalScore = false) {
 function render() {
   const s = state;
   const r = s.round;
-  const minimumPlayerCount = config.couples ? 2 : 3;
+  const minimumPlayerCount = 3;
   const maximumPlayerCount = config.couples ? 10 : 15;
   updateRulesDialog();
 
@@ -641,10 +694,17 @@ function render() {
     s.rules.mode,
     s.rules.playerCount,
     s.rules.couples,
+    s.me?.competitorId,
     s.me?.ready,
     s.me?.voted,
     s.me?.needsTeam,
-    s.me?.submitted
+    s.me?.submitted,
+    role === 'player' && r?.votes?.length ? 'final-votes' : '',
+    s.rules.couples && s.phase === 'lobby'
+      ? (s.teams || []).map(team =>
+          `${team.id}:${team.name}:${team.memberNames.join(',')}`
+        ).join('|')
+      : ''
   ].join(':');
 
   if (key !== renderKey) {
@@ -784,7 +844,7 @@ function render() {
                       config.playerCount
                     )}
                     <small>${config.couples
-                      ? 'Each team has exactly two players.'
+                      ? 'Choose 3–10 teams, each with exactly two players.'
                       : 'Choose 3–15 individual players.'}</small>
                   </div>
                   <div>
@@ -833,7 +893,7 @@ function render() {
 
           <p class="muted">
             ${config.mode === 'standard'
-              ? '3–8 connected players. 10 stories; 1/2 Game Double Points.'
+              ? '3–8 connected players. With 3 players, each submits 4–5 stories; with 4–8, each submits 3–5. 10 stories; 1/2 Game Double Points.'
               : `Exactly ${config.playerCount} ${config.couples ? 'complete, connected teams' : 'connected players'} are needed to start. Each ${config.couples ? 'team' : 'player'} contributes ${config.minStories}–${Number(config.minStories) + 2} stories.`}
             The host plays by joining on a phone.
           </p>
@@ -848,21 +908,7 @@ function render() {
             and start.
           </p>
 
-          ${s.rules.couples
-            ? s.me.needsTeam
-              ? `
-                <p>Couples mode is on. Enter a new team name or the exact name of a team with one player.</p>
-                <form id="team-form">
-                  <label for="team-name">Team name</label>
-                  <input id="team-name" maxlength="20" required>
-                  <button>Join or create team</button>
-                </form>
-              `
-              : (() => {
-                  const me = s.participants.find(player => player.id === s.me.id);
-                  return `<p class="team-status">Your team: <strong class="team-label" style="${teamColorStyle(me)}">${escapeHTML(me?.teamName || '')}</strong></p>`;
-                })()
-            : ''}
+          ${s.rules.couples ? teamSelection() : ''}
 
           ${roster()}
         `;
@@ -993,24 +1039,35 @@ function render() {
             <ul id="live-votes"></ul>
           </section>
         `;
-      } else if (s.me.voted) {
-        content += '<h2 class="vote-locked" role="status">Guess locked in!</h2>';
       } else {
-        content += `
-          <p>Tap a name to select it, then swipe right on the confirmation bar to lock in your vote. Swiping on a name will not submit it.</p>
+        if (s.me.voted) {
+          content += '<h2 class="vote-locked" role="status">Guess locked in!</h2>';
+        } else {
+          content += `
+            <p>Tap a name to select it, then swipe right on the confirmation bar to lock in your vote. Swiping on a name will not submit it.</p>
 
-          <div class="grid vote-grid">
-            ${s.players.filter(player => player.id !== s.me.competitorId).map(player => `
-              <button class="vote-choice" data-vote="${player.id}" aria-pressed="false">
-                <span>${escapeHTML(player.name)}</span>
-              </button>
-            `).join('')}
-          </div>
-          <div id="vote-slider" class="vote-slider" role="slider" aria-label="Swipe right to lock in your selected vote" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1">
-            <span id="vote-slider-label">Tap a name to begin</span>
-            <span class="vote-slider-thumb" aria-hidden="true">&rsaquo;&rsaquo;</span>
-          </div>
-        `;
+            <div class="grid vote-grid">
+              ${s.players.filter(player => player.id !== s.me.competitorId).map(player => `
+                <button class="vote-choice" data-vote="${player.id}" aria-pressed="false">
+                  <span>${escapeHTML(player.name)}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div id="vote-slider" class="vote-slider" role="slider" aria-label="Swipe right to lock in your selected vote" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1">
+              <span id="vote-slider-label">Tap a name to begin</span>
+              <span class="vote-slider-thumb" aria-hidden="true">&rsaquo;&rsaquo;</span>
+            </div>
+          `;
+        }
+
+        if (r.votes?.length) {
+          content += `
+            <section class="live-votes final-votes" aria-live="polite">
+              <h2>All votes are in</h2>
+              <ul id="live-votes"></ul>
+            </section>
+          `;
+        }
       }
     } else if (s.phase === 'reveal') {
       content = `
@@ -1235,7 +1292,7 @@ function updateRulesDialog() {
         : `The second half of the ${rules.storyCount}-story game doubles all points.`;
 
   $('rules-players').textContent = rules.mode === 'standard'
-    ? '3–8 players each write 3–5 completely true stories about the theme.'
+    ? '3–8 players each write completely true stories about the theme. With 3 players, each writes 4–5 stories; with 4–8 players, each writes 3–5.'
     : couples
       ? `${rules.playerCount} teams, with exactly two players per team. Each team submits ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`
       : `${rules.playerCount} players each submit ${rules.minStories}–${rules.maxStories} completely true stories about the theme.`;
@@ -1457,7 +1514,7 @@ function wire() {
           else if (id === 'double-points') config.doublePoints = value;
           else if (id === 'couples-mode') {
             config.couples = value === 'on';
-            const minimumCount = config.couples ? 2 : 3;
+            const minimumCount = 3;
             const maximumCount = config.couples ? 10 : 15;
             config.playerCount = Math.max(
               minimumCount,
@@ -1497,12 +1554,22 @@ function wire() {
     };
   }
 
-  if ($('team-form')) {
-    $('team-form').onsubmit = event => {
+  if ($('team-create-form')) {
+    $('team-create-form').onsubmit = event => {
       event.preventDefault();
-      action('team', { teamName: $('team-name').value });
+      action('team', {
+        action: 'create',
+        teamName: $('team-name').value
+      });
     };
   }
+
+  document.querySelectorAll('[data-team-action]').forEach(button => {
+    button.onclick = () => action('team', {
+      action: button.dataset.teamAction,
+      teamId: button.dataset.teamId
+    });
+  });
 
   if ($('stories-form')) {
     const draft = read(draftKey()) || [];
